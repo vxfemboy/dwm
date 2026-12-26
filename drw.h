@@ -24,6 +24,10 @@ typedef struct {
 	GC gc;
 	Clr *scheme;
 	Fnt *fonts;
+	struct {
+		FcChar32 codepoint;
+		unsigned char remaining;
+	} misses[64];
 } Drw;
 
 /* Drawable abstraction */

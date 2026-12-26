@@ -181,7 +181,8 @@ drw_fontset_create(Drw* drw, const char *fonts[], size_t fontcount)
 			ret = cur;
 		}
 	}
-	return (drw->fonts = ret);
+	drw_setfontset(drw, ret);
+	return ret;
 }
 
 void
@@ -225,8 +226,10 @@ drw_scm_create(Drw *drw, char *clrnames[], size_t clrcount)
 void
 drw_setfontset(Drw *drw, Fnt *set)
 {
-	if (drw)
+	if (drw) {
 		drw->fonts = set;
+		memset(drw->misses, 0, sizeof drw->misses);
+	}
 }
 
 void
@@ -256,7 +259,7 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 	unsigned int ew;
 	XftDraw *d = NULL;
 	Fnt *usedfont, *curfont, *nextfont;
-	size_t i, len;
+	size_t i, len, slot;
 	int utf8strlen, utf8charlen, render = x || y || w || h;
 	long utf8codepoint = 0;
 	const char *utf8str;
@@ -340,6 +343,14 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 			 * character must be drawn. */
 			charexists = 1;
 
+			/* Loaded fonts take precedence even after a failed fallback. */
+			slot = utf8codepoint % (sizeof drw->misses / sizeof *drw->misses);
+			if (drw->misses[slot].remaining && drw->misses[slot].codepoint == utf8codepoint) {
+				drw->misses[slot].remaining--;
+				usedfont = drw->fonts;
+				continue;
+			}
+
 			fccharset = FcCharSetCreate();
 			FcCharSetAddChar(fccharset, utf8codepoint);
 
@@ -367,6 +378,11 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 						; /* NOP */
 					curfont->next = usedfont;
 				} else {
+					if (usedfont) {
+						/* Retry periodically in case new fonts were installed. */
+						drw->misses[slot].codepoint = utf8codepoint;
+						drw->misses[slot].remaining = 255;
+					}
 					xfont_free(usedfont);
 					usedfont = drw->fonts;
 				}
