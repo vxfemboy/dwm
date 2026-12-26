@@ -1,4 +1,5 @@
 /* See LICENSE file for copyright and license details. */
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -251,6 +252,30 @@ drw_rect(Drw *drw, int x, int y, unsigned int w, unsigned int h, int filled, int
 		XDrawRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w - 1, h - 1);
 }
 
+/* Xft adds glyph advances. Keep the full scan for UTF-8, negative
+ * advances or a prefix that could overflow XGlyphInfo.xOff. */
+static size_t
+ascii_prefix(Fnt *font, const char *text, size_t len, unsigned int w)
+{
+	unsigned int advances[128] = {0}, width = 0;
+	size_t i, fit = 0;
+	unsigned char c;
+
+	for (i = 0; i < len; i++) {
+		c = text[i];
+		if (c >= 128)
+			return len;
+		if (!advances[c])
+			drw_font_getexts(font, text + i, 1, &advances[c], NULL);
+		if (advances[c] > SHRT_MAX - width)
+			return len;
+		width += advances[c];
+		if (width <= w)
+			fit = i + 1;
+	}
+	return fit;
+}
+
 int
 drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lpad, const char *text, int invert)
 {
@@ -313,7 +338,11 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 		if (utf8strlen) {
 			drw_font_getexts(usedfont, utf8str, utf8strlen, &ew, NULL);
 			/* shorten text if necessary */
-			for (len = MIN(utf8strlen, sizeof(buf) - 1); len && ew > w; len--)
+			len = MIN(utf8strlen, sizeof(buf) - 1);
+			/* A few prefix measurements are cheaper for a near fit. */
+			if (ew > w && ew - w > 2U * usedfont->xfont->max_advance_width)
+				len = ascii_prefix(usedfont, utf8str, len, w);
+			for (; len && ew > w; len--)
 				drw_font_getexts(usedfont, utf8str, len, &ew, NULL);
 
 			if (len) {
@@ -351,25 +380,29 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 				continue;
 			}
 
-			fccharset = FcCharSetCreate();
-			FcCharSetAddChar(fccharset, utf8codepoint);
-
 			if (!drw->fonts->pattern) {
 				/* Refer to the comment in xfont_create for more information. */
 				die("the first font in the cache must be loaded from a font string.");
 			}
 
+			match = NULL;
+			fccharset = FcCharSetCreate();
 			fcpattern = FcPatternDuplicate(drw->fonts->pattern);
-			FcPatternAddCharSet(fcpattern, FC_CHARSET, fccharset);
-			FcPatternAddBool(fcpattern, FC_SCALABLE, FcTrue);
-			FcPatternAddBool(fcpattern, FC_COLOR, FcFalse);
-
-			FcConfigSubstitute(NULL, fcpattern, FcMatchPattern);
-			FcDefaultSubstitute(fcpattern);
-			match = XftFontMatch(drw->dpy, drw->screen, fcpattern, &result);
-
-			FcCharSetDestroy(fccharset);
-			FcPatternDestroy(fcpattern);
+			if (fccharset && fcpattern &&
+			    FcCharSetAddChar(fccharset, utf8codepoint) &&
+			    FcPatternAddCharSet(fcpattern, FC_CHARSET, fccharset) &&
+			    FcPatternAddBool(fcpattern, FC_SCALABLE, FcTrue) &&
+			    FcPatternAddBool(fcpattern, FC_COLOR, FcFalse) &&
+			    FcConfigSubstitute(NULL, fcpattern, FcMatchPattern)) {
+				FcDefaultSubstitute(fcpattern);
+				match = XftFontMatch(drw->dpy, drw->screen, fcpattern, &result);
+			} else {
+				usedfont = drw->fonts;
+			}
+			if (fccharset)
+				FcCharSetDestroy(fccharset);
+			if (fcpattern)
+				FcPatternDestroy(fcpattern);
 
 			if (match) {
 				usedfont = xfont_create(drw, NULL, match);
