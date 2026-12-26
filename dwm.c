@@ -2109,13 +2109,25 @@ updateclientlist()
 {
 	Client *c;
 	Monitor *m;
+	Window windows[256];
+	unsigned int n = 0;
+	int mode = PropModeReplace;
 
-	XDeleteProperty(dpy, root, netatom[NetClientList]);
 	for (m = mons; m; m = m->next)
-		for (c = m->clients; c; c = c->next)
-			XChangeProperty(dpy, root, netatom[NetClientList],
-				XA_WINDOW, 32, PropModeAppend,
-				(unsigned char *) &(c->win), 1);
+		for (c = m->clients; c; c = c->next) {
+			if (n == LENGTH(windows)) {
+				XChangeProperty(dpy, root, netatom[NetClientList],
+					XA_WINDOW, 32, mode, (unsigned char *) windows, n);
+				mode = PropModeAppend;
+				n = 0;
+			}
+			windows[n++] = c->win;
+		}
+	if (n)
+		XChangeProperty(dpy, root, netatom[NetClientList],
+			XA_WINDOW, 32, mode, (unsigned char *) windows, n);
+	else
+		XDeleteProperty(dpy, root, netatom[NetClientList]);
 }
 
 int
